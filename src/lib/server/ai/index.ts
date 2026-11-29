@@ -1,36 +1,62 @@
 import { realpath } from "node:fs/promises";
 import { ProgressiveCache, taskQueue } from "./progressive";
-import type { AIReport, AIUsage, AIAccount, AITotals, AIDiscoveredLogin } from "../../ai-types";
+import type { AIReport, AIUsage, AIAccount, AITotals, AIDiscoveredLogin, AIWindow } from "../../ai-types";
 import { loadAccounts } from "./accounts";
 import { discoverLogins } from "./discover";
 import { fetchAccount } from "./providers";
 import { sessionTotals, sessionsRoot } from "./sessions";
 
+const QUOTA_TTL = 120000;
+/** Clicking Refresh twice must not become two provider probes. */
+const FORCED_QUOTA_FLOOR = 10000;
+
+/**
+ * How long a provider read stays usable. Cached percentages are wrong the moment a window turns
+ * over, so an entry expires with the soonest window instead of running the full TTL. Windows that
+ * already turned over are ignored: the provider owns that number, and re-asking in a loop is rude.
+ */
+export function quotaTtl(windows: AIWindow[], now = Date.now()) {
+  const upcoming = windows
+    .map((w) => (w.resetsAt ? Date.parse(w.resetsAt) : NaN))
+    .filter((at) => Number.isFinite(at) && at > now);
+  if (!upcoming.length) return QUOTA_TTL;
+  // A second past the turnover, so the provider has had a moment to publish the new window.
+  return Math.max(1000, Math.min(QUOTA_TTL, Math.min(...upcoming) + 1000 - now));
+}
+
 const quotas = new Map<
   string,
-  { expires: number; promise: Promise<AIUsage>; lastGood?: AIUsage }
+  { expires: number; fetchedAt: number; promise: Promise<AIUsage>; lastGood?: AIUsage }
 >();
 const histories = new Map<string, { expires: number; promise: Promise<AITotals | undefined> }>();
-function quota(a: AIAccount) {
+function quota(a: AIAccount, force = false) {
   const key = JSON.stringify(a),
-    old = quotas.get(key);
-  if (old && old.expires > Date.now()) return old.promise;
+    old = quotas.get(key),
+    now = Date.now();
+  // A forced read ignores the TTL, but only once per floor, so repeated clicks cannot hammer a provider.
+  if (old && old.expires > now && !(force && now - old.fetchedAt >= FORCED_QUOTA_FLOOR))
+    return old.promise;
   const entry = {
-    expires: Date.now() + 120000,
+    expires: now + QUOTA_TTL,
+    fetchedAt: now,
     lastGood: old?.lastGood,
     promise: Promise.resolve(null as unknown as AIUsage),
   };
   entry.promise = fetchAccount(a).then((next) => {
+    // Keep the last good numbers when a check fails, but mark them stale rather than inventing any.
+    const served =
+      next.status === "ok" || !entry.lastGood
+        ? next
+        : {
+            ...entry.lastGood,
+            checkedAt: next.checkedAt,
+            status: next.status,
+            stale: true,
+            detail: next.detail,
+          };
     if (next.status === "ok") entry.lastGood = next;
-    else if (entry.lastGood)
-      return {
-        ...entry.lastGood,
-        checkedAt: next.checkedAt,
-        status: next.status,
-        stale: true,
-        detail: next.detail,
-      };
-    return next;
+    entry.expires = Date.now() + quotaTtl(served.windows);
+    return served;
   });
   if (quotas.size > 100) quotas.clear();
   quotas.set(key, entry);
@@ -40,7 +66,9 @@ const reports = new ProgressiveCache<AIUsage>();
 const discoveries = new ProgressiveCache<AIDiscoveredLogin[]>(30000, 20);
 const runAccount = taskQueue(4);
 
-export async function aiReport(days: number, limitsOnly = false): Promise<AIReport> {
+export async function aiReport(days: number, limitsOnly = false, force = false): Promise<AIReport> {
+  // A forced check has to re-read the providers, not replay the report cached from the last one.
+  if (force) reports.expireAll();
   const accounts = await loadAccounts();
   const { resolved, roots } = await groupSessionRoots(accounts);
   const discovered = limitsOnly ? { value: [], pending: false } : discoveries.read(
@@ -56,7 +84,7 @@ export async function aiReport(days: number, limitsOnly = false): Promise<AIRepo
       try {
         const historyKey = `${JSON.stringify(a)}:${days}:${Boolean(duplicate)}`;
         let history = histories.get(historyKey);
-        if (!limitsOnly && (!history || history.expires <= Date.now())) {
+        if (!limitsOnly && (force || !history || history.expires <= Date.now())) {
           if (histories.size > 200) histories.clear();
           history = {
             expires: Date.now() + 120000,
@@ -66,7 +94,7 @@ export async function aiReport(days: number, limitsOnly = false): Promise<AIRepo
           };
           histories.set(historyKey, history);
         }
-        const [usage, totals] = await Promise.all([quota(a), limitsOnly ? undefined : history?.promise]);
+        const [usage, totals] = await Promise.all([quota(a, force), limitsOnly ? undefined : history?.promise]);
         return {
           ...usage,
           totals: totals ? { ...totals, ...(shared.length > 1 ? { sharedAccounts: shared.map(a => a.label) } : {}) } : usage.totals,

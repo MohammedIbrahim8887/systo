@@ -87,3 +87,37 @@ test("symlinked histories belong to one shared group and are counted once", asyn
     expect([...roots.values()][0].map(a=>a.id)).toEqual(['sessions','alias']);
   } finally {await rm(root,{recursive:true,force:true});}
 });
+
+import { quotaTtl } from "../src/lib/server/ai";
+import { ProgressiveCache } from "../src/lib/server/ai/progressive";
+
+test("a cached quota read expires with the soonest window, not a full two minutes later", () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const at = (minutes: number) => new Date(now + minutes * 60000).toISOString();
+  // The 5-hour window turns over in 30s, so these percentages may not be served for two minutes.
+  expect(quotaTtl([{ label: "Weekly", resetsAt: at(60) }, { label: "5 hours", resetsAt: at(0.5) }], now)).toBe(31000);
+  // Nothing upcoming keeps the normal life: a turned-over window must not refetch on every poll.
+  expect(quotaTtl([{ label: "5 hours", resetsAt: at(-5) }], now)).toBe(120000);
+  expect(quotaTtl([{ label: "Weekly", resetsAt: "whenever" }], now)).toBe(120000);
+  expect(quotaTtl([], now)).toBe(120000);
+  // A distant reset is still capped by the normal life.
+  expect(quotaTtl([{ label: "Weekly", resetsAt: at(600) }], now)).toBe(120000);
+});
+
+test("expiring a progressive cache reloads once and keeps the old value on screen meanwhile", async () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const cache = new ProgressiveCache<number>();
+  let loads = 0;
+  const load = async () => ++loads;
+
+  expect(cache.read("k", load, 0)).toEqual({ value: 0, pending: true });
+  await settle();
+  expect(cache.read("k", load, 0)).toEqual({ value: 1, pending: false });
+  expect(loads).toBe(1);
+
+  cache.expireAll();
+  // The known numbers stay visible while the forced check runs, so Refresh never blanks the view.
+  expect(cache.read("k", load, 0)).toEqual({ value: 1, pending: true });
+  await settle();
+  expect(cache.read("k", load, 0)).toEqual({ value: 2, pending: false });
+});

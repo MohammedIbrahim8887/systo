@@ -3,6 +3,11 @@ export class ProgressiveCache<T> {
   private entries = new Map<string, { value?: T; promise?: Promise<void>; expires: number }>();
   constructor(private ttl = 120000, private limit = 200) {}
 
+  /** Expire cached values so the next read loads again; they stay as fallbacks until it lands. */
+  expireAll() {
+    for (const entry of this.entries.values()) entry.expires = 0;
+  }
+
   read(key: string, load: () => Promise<T>, fallback: T): { value: T; pending: boolean } {
     let entry = this.entries.get(key);
     if (!entry) {
