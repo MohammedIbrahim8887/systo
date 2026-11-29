@@ -2,11 +2,15 @@ import { aiReport } from "@/lib/server/ai";
 import { changeAccounts, saveAccount, validateAccount } from "@/lib/server/ai/accounts";
 
 export async function GET(request: Request) {
-  const days = Number(new URL(request.url).searchParams.get("days") || 30);
+  const params = new URL(request.url).searchParams;
+  const days = Number(params.get("days") || 30);
   if (![1, 7, 30, 90].includes(days))
     return Response.json({ error: "Choose 1, 7, 30 or 90 days." }, { status: 400 });
   try {
-    return Response.json(await aiReport(days, new URL(request.url).searchParams.get("scope") === "limits"), { headers: { "cache-control": "no-store" } });
+    return Response.json(
+      await aiReport(days, params.get("scope") === "limits", params.get("refresh") === "1"),
+      { headers: { "cache-control": "no-store" } },
+    );
   } catch {
     return Response.json(
       { error: "Could not load AI accounts. Check ai-accounts.json in Systo's data folder." },
