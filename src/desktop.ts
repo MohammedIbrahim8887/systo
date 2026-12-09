@@ -9,7 +9,7 @@ import { IslandController } from "./shell/island";
 import { LinuxIslandController } from "./shell/island-linux";
 import { paintWindow } from "./shell/objc";
 import { WinIslandController } from "./shell/island-win";
-import { TRAY_ICON_PNG, TRAY_ICON_PNG_WINDOWS } from "./shell/tray-icon";
+import { TRAY_ICON_ICO_WINDOWS, TRAY_ICON_PNG, TRAY_ICON_PNG_WINDOWS } from "./shell/tray-icon";
 import { AppUpdater } from "./shell/updater";
 import { HotkeyHost } from "./shell/hotkeys";
 import { initializeAutostart } from "./lib/server/autostart";
@@ -67,12 +67,15 @@ function savePrefs(prefs: ShellPrefs) {
 }
 
 function trayIconPath() {
-  const file = join(Utils.paths.userData, "tray-icon.png");
+  // Electrobun's Windows tray uses LoadImageW(IMAGE_ICON, LR_LOADFROMFILE), which reads .ico only,
+  // so a PNG there silently falls back to the generic app icon. macOS and Linux load PNGs fine.
+  const file = join(Utils.paths.userData, IS_WINDOWS ? "tray-icon.ico" : "tray-icon.png");
   try {
     mkdirSync(Utils.paths.userData, { recursive: true });
     // macOS tints its black template to match the menu bar. Windows and Linux panels show the
     // image as it is, so they get the outlined one that reads on dark and light bars alike.
-    writeFileSync(file, Buffer.from(IS_MAC ? TRAY_ICON_PNG : TRAY_ICON_PNG_WINDOWS, "base64"));
+    const icon = IS_WINDOWS ? TRAY_ICON_ICO_WINDOWS : IS_MAC ? TRAY_ICON_PNG : TRAY_ICON_PNG_WINDOWS;
+    writeFileSync(file, Buffer.from(icon, "base64"));
   } catch {
     // tray falls back to its title
   }
