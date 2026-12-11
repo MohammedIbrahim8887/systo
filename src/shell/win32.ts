@@ -19,6 +19,10 @@ function load() {
     MonitorFromPoint: { args: ["u64", "u32"], returns: "ptr" },
     GetMonitorInfoW: { args: ["ptr", "ptr"], returns: "i32" },
     GetDpiForWindow: { args: ["ptr"], returns: "u32" },
+    GetSystemMetrics: { args: ["i32"], returns: "i32" },
+    LoadImageW: { args: ["ptr", "ptr", "u32", "i32", "i32", "u32"], returns: "ptr" },
+    SendMessageW: { args: ["ptr", "u32", "u64", "ptr"], returns: "i64" },
+    DestroyIcon: { args: ["ptr"], returns: "i32" },
   }).symbols;
   let shell32: { SHQueryUserNotificationState: (...args: any[]) => any } | null = null;
   try {
@@ -59,6 +63,16 @@ const DWMWA_WINDOW_CORNER_PREFERENCE = 33;
 const DWMWCP_DONOTROUND = 1;
 const DWMWA_TRANSITIONS_FORCEDISABLED = 3;
 
+const IMAGE_ICON = 1;
+const LR_LOADFROMFILE = 0x0010;
+const WM_SETICON = 0x0080;
+const ICON_SMALL = 0;
+const ICON_BIG = 1;
+const SM_CXICON = 11;
+const SM_CYICON = 12;
+const SM_CXSMICON = 49;
+const SM_CYSMICON = 50;
+
 export interface Rect {
   left: number;
   top: number;
@@ -74,6 +88,32 @@ export function resolveHwnd(pointer: unknown, title: string): number | null {
   if (typeof pointer === "number" && pointer > 0 && user32.IsWindow(pointer)) return pointer;
   const found = user32.FindWindowW(null, ptr(wide(title))) as number | null;
   return found && user32.IsWindow(found) ? found : null;
+}
+
+const windowIcons = new Map<number, { big: number; small: number }>();
+
+/**
+ * Electrobun never calls WM_SETICON on Windows, so the title bar, Alt+Tab preview and taskbar
+ * thumbnail keep the generic application icon. Load the app's .ico and hand it to the window;
+ * the HICONs must outlive the call, so they are kept until that window is gone.
+ */
+export function setWindowIcon(hwnd: number, icoPath: string) {
+  const { user32 } = win();
+  if (windowIcons.has(hwnd)) return;
+  for (const [id, icons] of windowIcons) {
+    if (!user32.IsWindow(id)) {
+      user32.DestroyIcon(icons.big);
+      user32.DestroyIcon(icons.small);
+      windowIcons.delete(id);
+    }
+  }
+  const nameBuffer = wide(icoPath);
+  const name = ptr(nameBuffer);
+  const big = user32.LoadImageW(null, name, IMAGE_ICON, user32.GetSystemMetrics(SM_CXICON) || 32, user32.GetSystemMetrics(SM_CYICON) || 32, LR_LOADFROMFILE) as number | null;
+  const small = user32.LoadImageW(null, name, IMAGE_ICON, user32.GetSystemMetrics(SM_CXSMICON) || 16, user32.GetSystemMetrics(SM_CYSMICON) || 16, LR_LOADFROMFILE) as number | null;
+  if (big) user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, big);
+  if (small) user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small);
+  if (big && small) windowIcons.set(hwnd, { big, small });
 }
 
 /** No title bar, no taskbar or Alt+Tab entry, never steals focus, no rounded corners from Windows 11. */
