@@ -9,7 +9,9 @@ import { IslandController } from "./shell/island";
 import { LinuxIslandController } from "./shell/island-linux";
 import { paintWindow } from "./shell/objc";
 import { WinIslandController } from "./shell/island-win";
-import { TRAY_ICON_PNG, TRAY_ICON_PNG_WINDOWS } from "./shell/tray-icon";
+import { TRAY_ICON_ICO_WINDOWS, TRAY_ICON_PNG, TRAY_ICON_PNG_WINDOWS } from "./shell/tray-icon";
+import { APP_ICON_ICO_WINDOWS } from "./shell/app-icon";
+import { resolveHwnd, setWindowIcon } from "./shell/win32";
 import { AppUpdater } from "./shell/updater";
 import { HotkeyHost } from "./shell/hotkeys";
 import { initializeAutostart } from "./lib/server/autostart";
@@ -67,14 +69,29 @@ function savePrefs(prefs: ShellPrefs) {
 }
 
 function trayIconPath() {
-  const file = join(Utils.paths.userData, "tray-icon.png");
+  // Electrobun's Windows tray uses LoadImageW(IMAGE_ICON, LR_LOADFROMFILE), which reads .ico only,
+  // so a PNG there silently falls back to the generic app icon. macOS and Linux load PNGs fine.
+  const file = join(Utils.paths.userData, IS_WINDOWS ? "tray-icon.ico" : "tray-icon.png");
   try {
     mkdirSync(Utils.paths.userData, { recursive: true });
     // macOS tints its black template to match the menu bar. Windows and Linux panels show the
     // image as it is, so they get the outlined one that reads on dark and light bars alike.
-    writeFileSync(file, Buffer.from(IS_MAC ? TRAY_ICON_PNG : TRAY_ICON_PNG_WINDOWS, "base64"));
+    const icon = IS_WINDOWS ? TRAY_ICON_ICO_WINDOWS : IS_MAC ? TRAY_ICON_PNG : TRAY_ICON_PNG_WINDOWS;
+    writeFileSync(file, Buffer.from(icon, "base64"));
   } catch {
     // tray falls back to its title
+  }
+  return file;
+}
+
+function appIconPath() {
+  // Electrobun doesn't set a Windows window icon; WM_SETICON needs the file on disk.
+  const file = join(Utils.paths.userData, "app-icon.ico");
+  try {
+    mkdirSync(Utils.paths.userData, { recursive: true });
+    writeFileSync(file, Buffer.from(APP_ICON_ICO_WINDOWS, "base64"));
+  } catch {
+    // the window keeps the generic icon
   }
   return file;
 }
@@ -180,8 +197,30 @@ export default defineDesktop<BrowserWindow>({
     // here, in case a platform's webview doesn't report in-page navigations. Nonces dedupe the two.
     (globalThis as { __systoShellCommand?: (url: string) => void }).__systoShellCommand = handle;
 
+    const applyWindowIcon = (target: BrowserWindow) => {
+      if (!IS_WINDOWS) return;
+      const path = appIconPath();
+      let tries = 0;
+      const attempt = () => {
+        const hwnd = resolveHwnd(target.ptr, "Systo");
+        if (hwnd) {
+          try {
+            setWindowIcon(hwnd, path);
+          } catch (error) {
+            console.error("[systo] couldn't set the window icon", error);
+          }
+          return;
+        }
+        if (++tries < 20) setTimeout(attempt, 100);
+      };
+      attempt();
+    };
+
     const wireMain = (target: BrowserWindow) => {
-      target.webview.on("dom-ready", () => pushShellState(target));
+      target.webview.on("dom-ready", () => {
+        pushShellState(target);
+        applyWindowIcon(target);
+      });
       target.webview.on("did-navigate-in-page", (event) => {
         const detail = event.data?.detail;
         if (typeof detail === "string") handle(detail);
