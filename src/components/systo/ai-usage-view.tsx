@@ -467,13 +467,15 @@ export function AIUsageView() {
     [usages],
   );
 
-  const reload = () => {
+  const reload = async () => {
     setRefreshing(true);
+    // Drop the server's cached provider reads first, or this just replays the last check.
+    await fetch(`/api/ai-usage?days=${days}&refresh=1`, { cache: "no-store" }).catch(() => {});
     refresh();
   };
   const saved = (message: string) => {
     toast.success(message);
-    reload();
+    void reload();
   };
   async function quickConnect(login: AIDiscoveredLogin) {
     try {
@@ -508,7 +510,7 @@ export function AIUsageView() {
               <RefreshCwIcon className={cn("size-4", refreshing && "animate-spin")} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Refresh · provider checks are cached for 2 minutes</TooltipContent>
+          <TooltipContent>Refresh · checks every provider again</TooltipContent>
         </Tooltip>
         <Button size="sm" className="h-8 text-[12px]" onClick={() => setConnect({})}>
           <PlusIcon className="size-3.5" /> Add account
