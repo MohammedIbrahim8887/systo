@@ -3,6 +3,12 @@
 All notable changes to Systo. The release workflow publishes each version's section as its
 GitHub release notes, and the website's changelog page renders this file.
 
+## [0.1.12] - 2026-12-11
+
+### Fixed
+- On Windows, the system tray, title bar, and taskbar preview now show the Systo icon.
+- In AI Usage, Refresh and Check now fetch fresh provider data. Cached quotas also expire when their reset window ends, so usage updates after a reset.
+
 ## [0.1.11] - 2026-11-28
 
 ### Fixed
