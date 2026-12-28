@@ -156,6 +156,16 @@ function Home() {
                   Get it for {downloads[other].label}
                 </a>
               </p>
+              <p className="min-h-5 text-sm text-muted-foreground">
+                {downloads.total != null && downloads.total > 0 && (
+                  <>
+                    <span className="font-medium text-foreground tnum">
+                      {downloads.total.toLocaleString()} {downloads.total === 1 ? "user" : "users"}
+                    </span>{" "}
+                    and counting
+                  </>
+                )}
+              </p>
             </div>
           </div>
         </section>

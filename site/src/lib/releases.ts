@@ -33,7 +33,7 @@ const ASSETS: Record<DownloadFormat, { pattern: RegExp; file: string; label: str
 };
 
 /** Only show additional package formats once GitHub reports a published asset. */
-export type Downloads = Record<DownloadPlatform, Download> & { linuxDeb?: Download; linuxRpm?: Download; linuxAppImage?: Download };
+export type Downloads = Record<DownloadPlatform, Download> & { linuxDeb?: Download; linuxRpm?: Download; linuxAppImage?: Download; total?: number };
 
 /** Used before GitHub answers, and if it can't: the latest stable release's files. */
 function fallback(platform: DownloadFormat): Download {
@@ -55,16 +55,42 @@ interface GitHubRelease {
   html_url: string;
   draft: boolean;
   prerelease: boolean;
-  assets: Array<{ name: string; browser_download_url: string; size: number }>;
+  assets: Array<{ name: string; browser_download_url: string; size: number; download_count: number }>;
+}
+
+const PAGE_SIZE = 100;
+// Include the portable Windows build alongside the packages offered on the site.
+const packages = new Set([...Object.values(ASSETS).map((asset) => asset.file), "Systo-Windows-x64.zip"]);
+
+async function fetchReleases(page: number): Promise<GitHubRelease[]> {
+  const response = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=${PAGE_SIZE}&page=${page}`, {
+    headers: { accept: "application/vnd.github+json" },
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  return response.json();
+}
+
+async function countDownloads(firstPage: GitHubRelease[]): Promise<number> {
+  let total = 0;
+  let releases = firstPage;
+  for (let page = 1; ; page++) {
+    for (const release of releases) {
+      if (release.draft) continue;
+      for (const asset of release.assets) {
+        if (packages.has(asset.name)) total += asset.download_count;
+      }
+    }
+    if (releases.length < PAGE_SIZE) return total;
+    releases = await fetchReleases(page + 1);
+  }
 }
 
 let cache: Promise<Downloads> | null = null;
 
 /** Newest release that actually carries each platform's installer, pre-releases included. */
 function load(): Promise<Downloads> {
-  return (cache ??= fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`, { headers: { accept: "application/vnd.github+json" } })
-    .then((r) => (r.ok ? (r.json() as Promise<GitHubRelease[]>) : Promise.reject(new Error(String(r.status)))))
-    .then((releases) => {
+  return (cache ??= fetchReleases(1)
+    .then(async (releases) => {
       const find = (platform: DownloadFormat): Download | undefined => {
         for (const release of releases) {
           if (release.draft) continue;
@@ -83,7 +109,8 @@ function load(): Promise<Downloads> {
         return undefined;
       };
       const pick = (platform: Platform) => find(platform) ?? fallback(platform);
-      return { macos: pick("macos"), windows: pick("windows"), linux: find("linux") ?? fallback("linux"), linuxDeb: find("linux-deb"), linuxRpm: find("linux-rpm"), linuxAppImage: find("linux-appimage") };
+      const total = await countDownloads(releases).catch(() => undefined);
+      return { total, macos: pick("macos"), windows: pick("windows"), linux: find("linux") ?? fallback("linux"), linuxDeb: find("linux-deb"), linuxRpm: find("linux-rpm"), linuxAppImage: find("linux-appimage") };
     })
     .catch(() => ({ macos: fallback("macos"), windows: fallback("windows"), linux: fallback("linux") })));
 }
